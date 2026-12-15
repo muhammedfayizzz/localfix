@@ -339,7 +339,88 @@ def worker_view():
             st.write(f"{status_label(r['status'])} · {service_label(r)} · {fmt_time(r['scheduled_at'])}"
                      + (f" · ₹{float(r['final_amount']):.0f}" if r.get("final_amount") is not None else ""))
 
+# ---------- Admin screens ----------
+def set_verification(worker_id, value):
+    """Change a worker's verification. Returns True only if a row was really updated."""
+    try:
+        res = sb.table("workers").update({"verification": value}).eq("id", worker_id).execute()
+        if not res.data:
+            st.error("Nothing was updated. The database blocked it (admin permission missing).")
+            return False
+        return True
+    except Exception as e:
+        st.error(f"Could not update: {e}")
+        return False
 
+
+def show_id_proof(path):
+    """Show the private ID proof using a link that expires in 5 minutes."""
+    try:
+        res = sb.storage.from_("id-proofs").create_signed_url(path, 300)
+        url = res.get("signedURL") or res.get("signedUrl")
+        if path.lower().endswith(".pdf"):
+            st.markdown(f"[📄 Open ID proof (PDF)]({url})")
+        else:
+            st.image(url, width=400)
+    except Exception as e:
+        st.error(f"Could not open the ID proof: {e}")
+
+
+def admin_view():
+    st.subheader("🛡️ Admin panel · Verify workers")
+    if st.button("🔄 Refresh", key="refresh_admin"):
+        st.rerun()
+
+    try:
+        services = sb.table("services").select("id,name_en,icon").execute().data
+        svc = {s["id"]: f"{s['icon']} {s['name_en']}" for s in services}
+        workers = (sb.table("workers")
+                     .select("*, profiles(full_name), "
+                             "worker_services(service_id,rate_type,rate_amount)")
+                     .execute().data)
+    except Exception as e:
+        st.error(f"Could not load workers: {e}")
+        return
+
+    groups = {
+        "pending": [w for w in workers if w["verification"] == "pending"],
+        "verified": [w for w in workers if w["verification"] == "verified"],
+        "rejected": [w for w in workers if w["verification"] == "rejected"],
+    }
+    tab_p, tab_v, tab_r = st.tabs([f"⏳ Pending ({len(groups['pending'])})",
+                                   f"✅ Verified ({len(groups['verified'])})",
+                                   f"❌ Rejected ({len(groups['rejected'])})"])
+
+    for tab, key in ((tab_p, "pending"), (tab_v, "verified"), (tab_r, "rejected")):
+        with tab:
+            if not groups[key]:
+                st.info("No workers here.")
+            for w in groups[key]:
+                name = (w.get("profiles") or {}).get("full_name", "Unknown")
+                with st.container(border=True):
+                    st.markdown(f"**{name}** · {w['experience_years'] or 0} yrs · "
+                                f"travels up to {w['service_radius_km']} km")
+                    st.write(w["bio"] or "")
+                    for ws in w.get("worker_services") or []:
+                        st.caption(f"{svc.get(ws['service_id'], '')} · "
+                                   f"₹{float(ws['rate_amount']):.0f} ({ws['rate_type']})")
+
+                    if w.get("id_proof_path") and st.checkbox("Show ID proof", key=f"idp_{w['id']}"):
+                        show_id_proof(w["id_proof_path"])
+
+                    a, b = st.columns(2)
+                    if key in ("pending", "rejected"):
+                        if a.button("✅ Approve", key=f"ap_{w['id']}", type="primary"):
+                            if set_verification(w["id"], "verified"):
+                                st.rerun()
+                    if key == "pending":
+                        if b.button("❌ Reject", key=f"rj_{w['id']}"):
+                            if set_verification(w["id"], "rejected"):
+                                st.rerun()
+                    if key == "verified":
+                        if a.button("⛔ Revoke", key=f"rv_{w['id']}"):
+                            if set_verification(w["id"], "rejected"):
+                                st.rerun()
 # =====================================================================
 st.title("🔧 LocalFix")
 
@@ -393,5 +474,5 @@ if profile["role"] == "customer":
     customer_view()
 elif profile["role"] == "worker":
     worker_view()
-else:
-    st.subheader(t["admin_home"])
+elif profile["role"] == "admin":
+    admin_view()
