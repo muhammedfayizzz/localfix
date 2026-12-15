@@ -1,7 +1,11 @@
 import streamlit as st
 import pandas as pd
 from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
 from supabase import create_client
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+from groq import Groq
 
 st.set_page_config(page_title="LocalFix", page_icon="🔧", layout="centered")
 
