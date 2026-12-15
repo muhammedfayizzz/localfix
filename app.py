@@ -185,11 +185,89 @@ def customer_view():
                             st.rerun()
 
 
+# ---------- Worker onboarding (first-time profile setup) ----------
+def worker_onboarding():
+    st.subheader("Set up your worker profile")
+    st.caption("Customers will see you only after an admin verifies your ID proof.")
+
+    services = (sb.table("services").select("*").eq("is_active", True)
+                  .order("sort_order").execute().data)
+    names = {s["id"]: f"{s['icon']} {s['name_ml'] if lang == 'ml' else s['name_en']}"
+             for s in services}
+
+    chosen = st.multiselect("Services you offer", list(names.keys()),
+                            format_func=lambda i: names[i])
+
+    # One rate row per chosen service
+    rates = {}
+    for sid in chosen:
+        c1, c2 = st.columns(2)
+        rtype = c1.selectbox(f"Rate type · {names[sid]}", ["fixed", "hourly"], key=f"rt_{sid}")
+        amount = c2.number_input(f"Rate in ₹ · {names[sid]}", min_value=0.0, value=300.0,
+                                 step=50.0, key=f"ra_{sid}")
+        rates[sid] = (rtype, amount)
+
+    bio = st.text_area("About you (skills, experience)", max_chars=500)
+    years = st.number_input("Years of experience", min_value=0, max_value=60, value=1)
+
+    # Default location: Angamaly. Change these numbers for another town.
+    c1, c2 = st.columns(2)
+    lat = c1.number_input("Your base latitude", value=10.1960, format="%.4f", key="ob_lat")
+    lng = c2.number_input("Your base longitude", value=76.3880, format="%.4f", key="ob_lng")
+    radius = st.slider("How far will you travel? (km)", 1, 50, 10)
+
+    proof = st.file_uploader("ID proof (Aadhaar / Voter ID / Driving licence)",
+                             type=["jpg", "jpeg", "png", "pdf"])
+    st.caption("Stored privately. Only you and the admin can open it.")
+
+    if st.button("Submit profile", type="primary"):
+        if not chosen:
+            st.error("Please choose at least one service.")
+            return
+        if not bio.strip():
+            st.error("Please write a short description about yourself.")
+            return
+        if proof is None:
+            st.error("Please upload an ID proof.")
+            return
+        if proof.size > 5 * 1024 * 1024:
+            st.error("The ID file is too large. Maximum is 5 MB.")
+            return
+        try:
+            # 1) upload the ID proof into the private bucket: <user id>/<timestamp>.<ext>
+            ext = proof.name.rsplit(".", 1)[-1].lower()
+            path = f"{profile['id']}/id-{int(datetime.now().timestamp())}.{ext}"
+            sb.storage.from_("id-proofs").upload(
+                path=path, file=proof.getvalue(), file_options={"content-type": proof.type})
+
+            # 2) create the worker row (starts as 'pending' verification)
+            sb.table("workers").insert({
+                "id": profile["id"],
+                "bio": bio.strip(),
+                "experience_years": int(years),
+                "base_location": f"SRID=4326;POINT({lng} {lat})",
+                "service_radius_km": radius,
+                "id_proof_path": path,
+            }).execute()
+
+            # 3) save the services and rates
+            sb.table("worker_services").insert([
+                {"worker_id": profile["id"], "service_id": sid,
+                 "rate_type": rt, "rate_amount": amt}
+                for sid, (rt, amt) in rates.items()
+            ]).execute()
+
+            st.success("Profile submitted! An admin will verify you soon.")
+            st.rerun()
+        except Exception as e:
+            st.error(f"Could not save your profile: {e}")
+
+
 # ---------- Worker screens ----------
 def worker_view():
     me = sb.table("workers").select("*").eq("id", profile["id"]).execute().data
     if not me:
-        st.info("Your worker profile is not set up yet. The onboarding form comes in the next step.")
+        worker_onboarding()
         return
     me = me[0]
 
