@@ -341,17 +341,14 @@ def worker_view():
 
 # ---------- Admin screens ----------
 def set_verification(worker_id, value):
-    """Change a worker's verification. Returns True only if a row was really updated."""
+    """Ask the database to change verification. Only admins are allowed."""
     try:
-        res = sb.table("workers").update({"verification": value}).eq("id", worker_id).execute()
-        if not res.data:
-            st.error("Nothing was updated. The database blocked it (admin permission missing).")
-            return False
+        sb.rpc("admin_set_verification",
+               {"p_worker": worker_id, "p_value": value}).execute()
         return True
     except Exception as e:
         st.error(f"Could not update: {e}")
         return False
-
 
 def show_id_proof(path):
     """Show the private ID proof using a link that expires in 5 minutes."""
