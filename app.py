@@ -422,6 +422,96 @@ def admin_view():
                         if a.button("⛔ Revoke", key=f"rv_{w['id']}"):
                             if set_verification(w["id"], "rejected"):
                                 st.rerun()
+  # ---------- Help assistant (RAG) ----------
+@st.cache_resource
+def load_kb():
+    """Read the files in /kb, split into sections, and index them for searching."""
+    chunks = []
+    for f in sorted(Path("kb").glob("*.md")):
+        for part in f.read_text(encoding="utf-8").split("\n\n"):
+            part = part.strip()
+            if len(part) > 40:
+                chunks.append(part)
+    if not chunks:
+        return [], None, None
+    vec = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+    matrix = vec.fit_transform(chunks)
+    return chunks, vec, matrix
+
+
+def retrieve(query, k=3):
+    chunks, vec, matrix = load_kb()
+    if not chunks:
+        return []
+    scores = cosine_similarity(vec.transform([query]), matrix)[0]
+    top = scores.argsort()[::-1][:k]
+    return [chunks[i] for i in top if scores[i] > 0.05]
+
+
+@st.cache_resource
+def get_groq():
+    return Groq(api_key=st.secrets["GROQ_API_KEY"])
+
+
+def ai_text(prompt, system=None):
+    """Send one request to Groq and return the text reply."""
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    r = get_groq().chat.completions.create(
+        model=st.secrets.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        messages=messages, temperature=0.2)
+    return r.choices[0].message.content.strip()
+
+
+def ask_assistant(question):
+    # 1) Turn the question (English or Malayalam) into a short English search query
+    query = ai_text(
+        question,
+        system="Rewrite the user's question as a short English search query "
+               "(max 12 words). Output only the query.")
+    # 2) RETRIEVE the best matching paragraphs from the kb files
+    docs = retrieve(query, k=3)
+    if not docs:
+        return "Sorry, I could not find this in our help guide. Please contact the LocalFix admin."
+    # 3) GENERATE the answer from those paragraphs only
+    system = (
+        "You are the help assistant of LocalFix, a Kerala app that connects customers "
+        "with local workers (plumber, electrician, carpenter, mechanic). "
+        "Answer ONLY from the reference text below. If the answer is not there, say you "
+        "are not sure and suggest contacting the LocalFix admin. For repair tips give only "
+        "simple, safe steps, and always advise booking a professional for electrical, gas "
+        "or serious problems. Reply in the same language the user wrote in (English or "
+        "Malayalam). Keep the answer short.\n\nREFERENCE TEXT:\n" + "\n\n".join(docs))
+    return ai_text(f"Question: {question}", system=system)
+
+
+def help_view():
+    st.subheader("💬 Help assistant")
+    st.caption("Ask about bookings, payments or simple fixes, in English or മലയാളം. "
+               "In an emergency, call a professional.")
+    st.session_state.setdefault("chat", [])
+    for m in st.session_state.chat:
+        with st.chat_message(m["role"]):
+            st.write(m["content"])
+
+    question = st.chat_input("Type your question")
+    if question:
+        with st.chat_message("user"):
+            st.write(question)
+        try:
+            with st.spinner("Thinking..."):
+                answer = ask_assistant(question)
+        except Exception:
+            # If the AI is unavailable, show the matching paragraphs instead
+            found = retrieve(question, k=2)
+            answer = "\n\n".join(found) if found else \
+                "Sorry, the assistant is not available right now."
+        with st.chat_message("assistant"):
+            st.write(answer)
+        st.session_state.chat += [{"role": "user", "content": question},
+                                  {"role": "assistant", "content": answer}]                              
 # =====================================================================
 st.title("🔧 LocalFix")
 
@@ -471,7 +561,10 @@ if st.sidebar.button(t["signout"]):
     st.session_state.clear()
     st.rerun()
 
-if profile["role"] == "customer":
+page = st.sidebar.radio("Menu", ["🏠 Home", "💬 Help"])
+if page == "💬 Help":
+    help_view()
+elif profile["role"] == "customer":
     customer_view()
 elif profile["role"] == "worker":
     worker_view()
