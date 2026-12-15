@@ -1,2 +1,4 @@
 streamlit
 supabase
+scikit-learn
+groq
